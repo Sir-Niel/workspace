@@ -9,14 +9,32 @@
   var $ = function (i) { return document.getElementById(i); }, say = function (t) { $('s').textContent = t; };
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
-  var db = function (m, v) { return new Promise(function (ok, no) { var q = indexedDB.open('tw-app', 1); q.onupgradeneeded = function () { q.result.createObjectStore('k'); }; q.onerror = function () { no(q.error); }; q.onsuccess = function () { var t = q.result.transaction('k', m ? 'readwrite' : 'readonly').objectStore('k'), r = m ? t.put(v, 'app') : t.get('app'); r.onsuccess = function () { ok(r.result); }; r.onerror = function () { no(r.error); }; }; }); };
-  var start = async function (p) {
+  /* 'app' is the newest downloaded app. 'good' is the last one that opened properly on this device. */
+  var db = function (key, v) { return new Promise(function (ok, no) { var q = indexedDB.open('tw-app', 1); q.onupgradeneeded = function () { q.result.createObjectStore('k'); }; q.onerror = function () { no(q.error); }; q.onsuccess = function () { var d = q.result, t = d.transaction('k', v ? 'readwrite' : 'readonly').objectStore('k'), r = v ? t.put(v, key) : t.get(key); r.onsuccess = function () { ok(r.result); d.close(); }; r.onerror = function () { no(r.error); d.close(); }; }; }); };
+  var get = function (k) { return db(k).catch(function () { return null; }); }, L = localStorage, tries = function (v) { var x = (L.getItem('tw-try') || '').split('|'); return x[0] === v ? +x[1] || 0 : 0; };
+  var start = async function (p, good, back) {
     var bytes = Uint8Array.from(atob(p.data), function (c) { return c.charCodeAt(0); });
     var html = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
-    localStorage.setItem('tw-ver', p.ver); document.open(); document.write(html); document.close();
+    var other = !back && good && good.ver !== p.ver, bad = 0, end = Date.now() + 15000;
+    /* after going back, the faulty version is remembered so that it is not downloaded again */
+    L.setItem('tw-ver', back || p.ver); if (!back) L.setItem('tw-try', p.ver + '|' + (tries(p.ver) + 1));
+    document.open(); addEventListener('error', function (e) { if (e.error && document.readyState === 'loading') bad = 1; }); document.write(html); document.close();
+    (function look() {
+      var m = document.querySelector('main'), seen = document.querySelector('nav') && m && m.textContent.trim(), done = document.readyState !== 'loading';
+      if (done && seen && !(bad && other)) {
+        L.removeItem('tw-try');
+        if (back) { try { slog('update', 'The new version did not open properly. The last working version was opened.'); toast('The new version had a problem, so the last working version is open. Your records are safe.'); } catch (e) {} }
+        else { L.removeItem('tw-bad'); if (!good || good.ver !== p.ver) db('good', p).catch(function () {}); }
+      } else if (done && (bad && other || Date.now() > end)) {
+        if (back) { document.body.textContent = 'The app could not open on this device. Your records are safe. Close it and open it again.'; return; }
+        L.setItem('tw-bad', p.ver); location.reload();
+      } else setTimeout(look, 200);
+    })();
   };
-  var saved = await db(0).catch(function () { return null; });
-  if (saved) { try { return await start(saved); } catch (e) { say('The saved app could not open. Connect again to download it. Your records are not affected.'); } }
+  var saved = await get('app'), good = await get('good');
+  if (saved && L.getItem('tw-bad') !== saved.ver && tries(saved.ver) < 3) { try { return await start(saved, good); } catch (e) { L.setItem('tw-bad', saved.ver); } }
+  if (saved && good && good.ver !== saved.ver) { L.setItem('tw-bad', saved.ver); try { return await start(good, good, saved.ver); } catch (e) {} }
+  if (saved) say('The saved app could not open. Press Connect to download it again. Your records are not affected.');
   $('m').hidden = false; $('u').value = localStorage.getItem('tw-sync-url') || '';
   var good = function (o) { return /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/.test(o) || o === 'https://script.google.com' || (/^http:\/\/127\.0\.0\.1:/.test(o) && /^http:\/\/127\.0\.0\.1:/.test(location.origin)); };
   var url = function () { var v = $('u').value.trim(); return /^https:\/\/script\.google\.com\/.+\/exec$/.test(v) || /^http:\/\/127\.0\.0\.1:/.test(v) && /^http:\/\/127\.0\.0\.1:/.test(location.origin) ? v : ''; };
@@ -32,7 +50,7 @@
       var d = e.data; if (!d || d.tw !== 1 || !good(e.origin)) return;
       if (d.ready) { if (src) return; clearTimeout(slow); src = e.source; org = e.origin;
         try { var i = await call('appInfo'), s = ''; for (var k = 0; k < i.parts; k++) { say('Downloading the app: ' + Math.round(100 * k / i.parts) + '%'); s += await call('appPart', [k]); }
-          var p = { ver: i.ver, data: s }; await db(1, p); localStorage.setItem('tw-sync-url', v); removeEventListener('message', hear); f.remove(); await start(p);
+          var p = { ver: i.ver, data: s }; await db('app', p); L.setItem('tw-sync-url', v); L.removeItem('tw-bad'); L.removeItem('tw-try'); removeEventListener('message', hear); f.remove(); await start(p, good);
         } catch (x) { done(x.message); } return; }
       if (e.source === src && W[d.id]) { d.ok ? W[d.id].ok(d.res) : W[d.id].no(new Error(d.err)); delete W[d.id]; }
     };
