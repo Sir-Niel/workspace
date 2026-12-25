@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Teacher Workspace</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><meta name="theme-color" content="#0f3f7f">
+<style>body{margin:0;font:18px/1.5 "Noto Sans","Segoe UI",system-ui,sans-serif;color:#1b2333;background:#f7faff}main{max-width:560px;margin:8vh auto;padding:0 22px}h1{color:#0f3f7f;font-size:28px;line-height:1.25}input[type=url]{width:100%;box-sizing:border-box;font:inherit;padding:12px;border:1.5px solid #9fb6d6;border-radius:10px}button{font:inherit;font-weight:600;background:#0f3f7f;color:#fff;border:0;border-radius:99px;padding:12px 24px;margin:14px 8px 0 0;cursor:pointer}button.o{background:#fff;color:#0f3f7f;border:1.5px solid #0f3f7f}button:disabled{opacity:.5}#s{margin-top:16px;font-weight:600}</style></head>
+<body><main id="m" hidden><h1>Set up Teacher Workspace on this device</h1><p>Paste the private link of your Google web app. You do this once.</p><input type="url" id="u" placeholder="https://script.google.com/…/exec" aria-label="Private link"><div><button id="g">Connect</button><button class="o" id="i" hidden>Sign in to Google</button></div><p id="s" role="status"></p></main>
+<script>
+/* This page holds no questions, answer keys or records. It only opens the app that is saved on this device. */
+(async function () {
+  var $ = function (i) { return document.getElementById(i); }, say = function (t) { $('s').textContent = t; };
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+  var db = function (m, v) { return new Promise(function (ok, no) { var q = indexedDB.open('tw-app', 1); q.onupgradeneeded = function () { q.result.createObjectStore('k'); }; q.onerror = function () { no(q.error); }; q.onsuccess = function () { var t = q.result.transaction('k', m ? 'readwrite' : 'readonly').objectStore('k'), r = m ? t.put(v, 'app') : t.get('app'); r.onsuccess = function () { ok(r.result); }; r.onerror = function () { no(r.error); }; }; }); };
+  var start = async function (p) {
+    var bytes = Uint8Array.from(atob(p.data), function (c) { return c.charCodeAt(0); });
+    var html = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    localStorage.setItem('tw-ver', p.ver); document.open(); document.write(html); document.close();
+  };
+  var saved = await db(0).catch(function () { return null; });
+  if (saved) { try { return await start(saved); } catch (e) { say('The saved app could not open. Connect again to download it. Your records are not affected.'); } }
+  $('m').hidden = false; $('u').value = localStorage.getItem('tw-sync-url') || '';
+  var good = function (o) { return /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/.test(o) || o === 'https://script.google.com' || (/^http:\/\/127\.0\.0\.1:/.test(o) && /^http:\/\/127\.0\.0\.1:/.test(location.origin)); };
+  var url = function () { var v = $('u').value.trim(); return /^https:\/\/script\.google\.com\/.+\/exec$/.test(v) || /^http:\/\/127\.0\.0\.1:/.test(v) && /^http:\/\/127\.0\.0\.1:/.test(location.origin) ? v : ''; };
+  $('i').onclick = function () { window.open(url(), '_blank'); };
+  $('g').onclick = function () {
+    var v = url(); if (!v) { say('That link is not complete. It starts with https://script.google.com and ends with /exec.'); return; }
+    $('g').disabled = true; say('Connecting to your Google account…');
+    var f = document.createElement('iframe'), src = null, org = '', n = 0, W = {}; f.hidden = true; f.src = v;
+    var done = function (t) { say(t); $('g').disabled = false; f.remove(); removeEventListener('message', hear); };
+    var slow = setTimeout(function () { $('i').hidden = false; done('Google did not answer. Press “Sign in to Google”, use your DepEd account, come back, then press Connect again.'); }, 25000);
+    var call = function (fn, args) { return new Promise(function (ok, no) { W[++n] = { ok: ok, no: no }; src.postMessage({ tw: 1, id: n, fn: fn, args: args || [] }, org); }); };
+    var hear = async function (e) {
+      var d = e.data; if (!d || d.tw !== 1 || !good(e.origin)) return;
+      if (d.ready) { if (src) return; clearTimeout(slow); src = e.source; org = e.origin;
+        try { var i = await call('appInfo'), s = ''; for (var k = 0; k < i.parts; k++) { say('Downloading the app: ' + Math.round(100 * k / i.parts) + '%'); s += await call('appPart', [k]); }
+          var p = { ver: i.ver, data: s }; await db(1, p); localStorage.setItem('tw-sync-url', v); removeEventListener('message', hear); f.remove(); await start(p);
+        } catch (x) { done(x.message); } return; }
+      if (e.source === src && W[d.id]) { d.ok ? W[d.id].ok(d.res) : W[d.id].no(new Error(d.err)); delete W[d.id]; }
+    };
+    addEventListener('message', hear); document.body.append(f);
+  };
+})();
+</script></body></html>
